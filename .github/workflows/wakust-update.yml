@@ -80,7 +80,13 @@ jobs:
           REPORT_EMAIL: ${{ secrets.REPORT_EMAIL }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
-        run: python wakust_auto_update.py
+        # Macでは実行中にスリープして止まらないよう caffeinate で包む
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            caffeinate -dimsu python wakust_auto_update.py
+          else
+            python wakust_auto_update.py
+          fi
 
       - name: Commit and push logs / site content
         if: always()
