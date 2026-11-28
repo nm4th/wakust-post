@@ -71,7 +71,13 @@ jobs:
           WAKUST_COOKIE: ${{ secrets.WAKUST_COOKIE }}
           CODOC_MODE: free_backfill
           FREE_BACKFILL_LIMIT: ${{ inputs.limit || '500' }}
-        run: python wakust_auto_update.py
+        # Macでは実行中にスリープして止まらないよう caffeinate で包む
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            caffeinate -dimsu python wakust_auto_update.py
+          else
+            python wakust_auto_update.py
+          fi
 
       - name: Commit articles
         if: always()

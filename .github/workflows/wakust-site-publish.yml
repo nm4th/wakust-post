@@ -87,7 +87,13 @@ jobs:
           CODOC_LIMITED: ${{ vars.CODOC_LIMITED || '1' }}
           SITE_PUBLISH_LIMIT: ${{ inputs.publish_limit || '1' }}
           CODOC_MODE: site_publish
-        run: python wakust_auto_update.py
+        # Macでは実行中にスリープして止まらないよう caffeinate で包む
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            caffeinate -dimsu python wakust_auto_update.py
+          else
+            python wakust_auto_update.py
+          fi
 
       - name: Commit site content
         if: always()
