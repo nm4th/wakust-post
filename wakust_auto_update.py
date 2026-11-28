@@ -34,7 +34,8 @@ import types
 from datetime import datetime, timedelta, timezone
 from collections import defaultdict
 from urllib.parse import urlparse, parse_qs, unquote
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed, wait, FIRST_COMPLETED
+import threading
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -776,7 +777,7 @@ def login_wakust():
     # ------------------------------------------------------------------
     if WAKUST_COOKIE:
         log.info("🍪 WAKUST_COOKIE検出 → Cookie注入によるログインを試行")
-        session = requests.Session()
+        session = _TimeoutSession()
         session.headers.update(browser_headers)
         # "name=value; name2=value2; ..." 形式をパース
         for pair in WAKUST_COOKIE.split(";"):
@@ -815,7 +816,7 @@ def login_wakust():
     warmed_cookies = None  # Playwrightで取得したCookieをキャッシュ
 
     for attempt in range(1, max_retries + 1):
-        session = requests.Session()
+        session = _TimeoutSession()
         session.headers.update(browser_headers)
         # 年齢認証済み扱いにする（成人サイト向け）
         session.cookies.set("age_verified_true", "true", domain="wakust.com")
@@ -1346,7 +1347,29 @@ def fetch_post_tags(session, post_url, alpha_only=True):
 # ============================================================
 # Playwrightでページ取得（403対策・JSレンダリング対策）
 # ============================================================
+# requests は timeout を指定しないと相手が応答しない限り永遠に待つ。
+# 0時の実行が60分で打ち切られた原因になり得るので、全リクエストに既定のタイムアウトを付ける
+DEFAULT_HTTP_TIMEOUT = (15, 60)  # (接続, 読み込み) 秒
+
+
+class _TimeoutSession(requests.Session):
+    def request(self, *args, **kwargs):
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = DEFAULT_HTTP_TIMEOUT
+        return super().request(*args, **kwargs)
+
+
+# Playwright（ブラウザ起動）は複数スレッドから同時に動かすと固まることがあるので1つずつ実行する
+_PLAYWRIGHT_LOCK = threading.Lock()
+
+
 def _fetch_with_playwright(url):
+    """Playwrightでページを取得する（同時に1つだけ）。"""
+    with _PLAYWRIGHT_LOCK:
+        return _fetch_with_playwright_unlocked(url)
+
+
+def _fetch_with_playwright_unlocked(url):
     """Playwrightでヘッドレスブラウザ経由でページを取得する。成功時はBeautifulSoupオブジェクトを返す。"""
     try:
         from playwright.sync_api import sync_playwright
@@ -4786,26 +4809,77 @@ def _collect_single_post_info(session, post, state, start_from_tomorrow=False):
     }, msgs
 
 
+POST_INFO_STALL_LOG_SEC = 120     # この秒数どの記事も終わらなければ、処理中の記事をログに出す
+POST_INFO_DEADLINE_SEC = 25 * 60  # 記事情報収集の上限。超えたら残りは諦めて先へ進む
+
+
 def _collect_post_infos_parallel(session, posts, state, start_from_tomorrow=False, max_workers=POST_INFO_WORKERS):
-    """記事情報収集を並列化して実行。順序は posts と同じに保って返す。"""
+    """記事情報収集を並列化して実行。順序は posts と同じに保って返す。
+    途中で固まっても全体が止まらないよう、進捗ログと上限時間を設ける。"""
     results = [None] * len(posts)
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        future_to_idx = {
-            executor.submit(_collect_single_post_info, session, post, state, start_from_tomorrow): i
-            for i, post in enumerate(posts)
-        }
-        for future in as_completed(future_to_idx):
-            idx = future_to_idx[future]
-            try:
-                info, msgs = future.result()
-            except Exception as e:
-                log.error(f"    ❌ 記事情報収集中に例外: {e}")
+    started = {}
+    started_lock = threading.Lock()
+
+    def _task(i, post):
+        with started_lock:
+            started[i] = time.time()
+        try:
+            return _collect_single_post_info(session, post, state, start_from_tomorrow)
+        finally:
+            with started_lock:
+                started.pop(i, None)
+
+    def _label(i):
+        p = posts[i]
+        return f"{p.get('id', '?')} {str(p.get('title', ''))[:30]}"
+
+    t0 = time.time()
+    total = len(posts)
+    done_count = 0
+    executor = ThreadPoolExecutor(max_workers=max_workers)
+    try:
+        future_to_idx = {executor.submit(_task, i, post): i for i, post in enumerate(posts)}
+        pending = set(future_to_idx)
+        while pending:
+            remaining = POST_INFO_DEADLINE_SEC - (time.time() - t0)
+            if remaining <= 0:
+                with started_lock:
+                    running = list(started.items())
+                log.error(f"    ⛔ 記事情報収集が{POST_INFO_DEADLINE_SEC // 60}分を超えたため、"
+                          f"残り{len(pending)}件をスキップして先へ進みます")
+                for i, st in running:
+                    log.error(f"       処理中のまま: {_label(i)}（{int(time.time() - st)}秒経過）")
+                for f in pending:
+                    f.cancel()
+                break
+            done, pending = wait(pending, timeout=min(POST_INFO_STALL_LOG_SEC, remaining),
+                                 return_when=FIRST_COMPLETED)
+            if not done:
+                with started_lock:
+                    running = list(started.items())
+                log.warning(f"    ⏳ {POST_INFO_STALL_LOG_SEC}秒間どの記事も完了していません"
+                            f"（{done_count}/{total}件完了）")
+                for i, st in running:
+                    log.warning(f"       処理中: {_label(i)}（{int(time.time() - st)}秒経過）")
                 continue
-            # ログを記事単位でまとめて出力（他記事と行がぶつかるのは許容）
-            for level, m in msgs:
-                getattr(log, level)(m)
-            if info is not None:
-                results[idx] = info
+            for future in done:
+                idx = future_to_idx[future]
+                done_count += 1
+                try:
+                    info, msgs = future.result()
+                except Exception as e:
+                    log.error(f"    ❌ 記事情報収集中に例外: {e}")
+                    continue
+                # ログを記事単位でまとめて出力（他記事と行がぶつかるのは許容）
+                for level, m in msgs:
+                    getattr(log, level)(m)
+                if info is not None:
+                    results[idx] = info
+            if done_count % 20 == 0 or not pending:
+                log.info(f"    📦 記事情報収集 {done_count}/{total}件（{int(time.time() - t0)}秒）")
+    finally:
+        # 固まったスレッドを待たずに先へ進む
+        executor.shutdown(wait=False, cancel_futures=True)
     return [r for r in results if r is not None]
 
 
@@ -5329,3 +5403,13 @@ if __name__ == "__main__":
     else:
         log.info(f"🚀 ワクスト自動更新スクリプト起動 [0時統合モード]")
         run_update()
+
+    # 記事情報収集で固まったスレッドが残っていると、Python が終了時にその完了を待ち続ける。
+    # 処理自体は終わっているので、ログを書き出してから強制終了する
+    _stuck = [t for t in threading.enumerate()
+              if t is not threading.main_thread() and t.is_alive() and not t.daemon]
+    if _stuck:
+        log.warning(f"⚠️ 終わらないスレッドが{len(_stuck)}個残っているため強制終了します")
+        logging.shutdown()
+        sys.stdout.flush()
+        os._exit(0)
