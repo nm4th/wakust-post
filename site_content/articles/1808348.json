@@ -1,6 +1,6 @@
 {
   "id": "1808348",
-  "title": "【11/23出勤】【Hカップ】【秋葉原】",
+  "title": "【12/9.10出勤】【Hカップ】【秋葉原】 #12/9,12/10 #東京都内",
   "category": "秋葉原",
   "area": "東京都内",
   "station": "秋葉原",
@@ -9,7 +9,8 @@
     "秋葉原"
   ],
   "shift_dates": [
-    "2026-11-23"
+    "2026-12-09",
+    "2026-12-10"
   ],
   "sales_count": 0,
   "pv_total": 52,
@@ -20,5 +21,5 @@
   "codoc_entry_code": "",
   "source_url": "https://wakust.com/Risingnoboru/1808348/",
   "published_at": "2026-08-07 00:00",
-  "content_updated_at": "2026-12-01 14:51:43"
+  "content_updated_at": "2026-12-02 01:27:10"
 }
