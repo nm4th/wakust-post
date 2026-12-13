@@ -1533,6 +1533,30 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
     current_year = today.year
     candidates   = []
 
+    # 形式D: li 内に <time datetime="YYYY-MM-DD"> と class に hours を含む span（naginohana.com 等）
+    # 出勤日は hours に「11時 ~ 17時」のような時刻が入り、休みの日は空（「お休み」表示）。
+    # 「満」は満枠なので出勤扱い
+    _matched_d = False
+    for li in soup.find_all("li"):
+        t = li.find("time", attrs={"datetime": re.compile(r"^\d{4}-\d{1,2}-\d{1,2}")})
+        hours = li.find("span", class_=re.compile(r"hours", re.I))
+        if not t or hours is None:
+            continue
+        try:
+            d = datetime.strptime(t["datetime"][:10], "%Y-%m-%d")
+        except ValueError:
+            continue
+        _matched_d = True
+        info = hours.get_text(" ", strip=True)
+        if not (re.search(r"\d{1,2}\s*時", info) or _has_work_info(info)):
+            _saw_off[0] = True
+            continue
+        if d >= start_date:
+            candidates.append((d, f"{d.month}/{d.day}"))
+    if _matched_d:
+        log.info(f"    📅 形式D(li>time[datetime]+span.hours)で処理: candidates={len(candidates)}件, "
+                 f"saw_off={_saw_off[0]}")
+
     # 形式W: weekSchedule形式（friend-menes等）
     # クラス名が table 自体 or 親 div にある場合の両方に対応
     week_tables = []
@@ -1561,7 +1585,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 d = datetime(current_year, month, day)
                 if d >= start_date:
                     candidates.append((d, f"{month}/{day}"))
-    if candidates:
+    if candidates and week_tables:
         log.info(f"    📅 形式W(weekSchedule)でマッチ")
 
     if not candidates:
