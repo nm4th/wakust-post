@@ -226,6 +226,137 @@ def calculate_sales_point(sales_count):
     return min(POINT_BASE + POINT_STEP * (sc // POINT_SALES_PER_STEP), POINT_MAX)
 
 
+# 売れない記事の値下げ（一度でも売れたことのある記事が対象）
+# 最後に売れてから（または最後に値下げしてから）この日数とPVを両方超えて
+# 1件も売れなければ100pt下げる。下限は POINT_BASE（1000pt）。
+# 根拠: 販売→次の販売の間隔は75%が30日・69PV以内（2026-12時点のPVログ）
+PRICE_DROP_DAYS = 30
+PRICE_DROP_PV   = 70
+PRICE_STATE_KEY = "_pricing"   # wakust_state.json 内の保存先 {記事ID: {...}}
+PV_LOG_PATH     = os.path.join("logs", "wakust_pv_log.csv")
+
+# 今回の実行で決めた記事ごとの販売ポイント {記事ID: pt}
+_TARGET_POINTS = {}
+
+
+def _bootstrap_last_sale_from_pv_log():
+    """PVログから記事ごとの「最後に売れた日」と「そのときの全期間PV」を拾う。
+    {記事ID: (YYYY-MM-DD, pv)}"""
+    result = {}
+    if not os.path.exists(PV_LOG_PATH):
+        return result
+    try:
+        with open(PV_LOG_PATH, "r", encoding="utf-8-sig", newline="") as f:
+            rows = list(csv.DictReader(f))
+    except Exception as e:
+        log.warning(f"    ⚠️ PVログ読み込み失敗（値下げの初期化）: {e}")
+        return result
+
+    def _int(v):
+        try:
+            return int(float(v))
+        except (TypeError, ValueError):
+            return 0
+
+    prev = {}
+    for r in sorted(rows, key=lambda r: r.get("記録日時", "")):
+        pid = r.get("記事ID")
+        if not pid:
+            continue
+        sales = _int(r.get("販売回数"))
+        pv = _int(r.get("全期間PV"))
+        day = (r.get("記録日時") or "")[:10]
+        if pid not in prev:
+            # ログ開始前に売れていた記事は、ログの最初の日を起点にする
+            if sales > 0:
+                result[pid] = (day, pv)
+        elif sales > prev[pid]:
+            result[pid] = (day, pv)
+        prev[pid] = sales
+    return result
+
+
+def prepare_dynamic_prices(posts, state):
+    """記事ごとの販売ポイントを決めて _TARGET_POINTS に入れる（state も更新する）。
+
+    - 値上げは従来どおり: 販売2回ごとに+100pt（上限1500）。ただし今の価格を起点に上げる
+    - 値下げ: 最後に売れてから（最後に値下げしてから）30日・70PVを超えて売れなければ-100pt
+    - 一度も売れていない記事は対象外（従来どおり1000pt）
+    """
+    pricing = state.setdefault(PRICE_STATE_KEY, {})
+    today = jst_strftime("%Y-%m-%d")
+    bootstrap = None
+    drops, raises = [], []
+    for post in posts:
+        pid = post.get("id")
+        if not pid:
+            continue
+        try:
+            sales = int(post.get("sales_count") or 0)
+        except (TypeError, ValueError):
+            sales = 0
+        try:
+            pv = int(post.get("pv_total") or 0)
+        except (TypeError, ValueError):
+            pv = 0
+        formula = calculate_sales_point(sales)
+        if sales <= 0:
+            pricing.pop(pid, None)
+            _TARGET_POINTS[pid] = formula
+            continue
+
+        rec = pricing.get(pid)
+        if rec is None:
+            if bootstrap is None:
+                bootstrap = _bootstrap_last_sale_from_pv_log()
+            day, ref_pv = bootstrap.get(pid, (today, pv))
+            rec = {"price": formula, "sales": sales, "ref_date": day, "ref_pv": ref_pv}
+            pricing[pid] = rec
+
+        price = int(rec.get("price") or formula)
+        last_sales = int(rec.get("sales") or 0)
+        if sales > last_sales:
+            # 売れた: 2回ごとの値上げ分だけ今の価格から上げる
+            steps = sales // POINT_SALES_PER_STEP - last_sales // POINT_SALES_PER_STEP
+            new_price = min(POINT_MAX, price + POINT_STEP * max(steps, 0))
+            if new_price != price:
+                raises.append((pid, price, new_price))
+            price = new_price
+            rec.update({"sales": sales, "ref_date": today, "ref_pv": pv})
+        elif sales == last_sales and price > POINT_BASE:
+            try:
+                days = (datetime.strptime(today, "%Y-%m-%d")
+                        - datetime.strptime(rec.get("ref_date") or today, "%Y-%m-%d")).days
+            except ValueError:
+                days = 0
+            pv_gain = pv - int(rec.get("ref_pv") or 0)
+            if days >= PRICE_DROP_DAYS and pv_gain >= PRICE_DROP_PV:
+                new_price = max(POINT_BASE, price - POINT_STEP)
+                drops.append((pid, price, new_price, days, pv_gain))
+                price = new_price
+                rec.update({"ref_date": today, "ref_pv": pv})
+        else:
+            # 販売回数が減った（キャンセル等）: 記録だけ合わせる
+            rec["sales"] = sales
+        rec["price"] = price
+        _TARGET_POINTS[pid] = price
+
+    if drops or raises:
+        log.info(f"\n💰 販売ポイントの自動調整: 値下げ{len(drops)}件 / 値上げ{len(raises)}件")
+        for pid, a, b, d, g in drops:
+            log.info(f"    ⬇️  [{pid}] {a} → {b}pt（{d}日・{g}PV 売れず）")
+        for pid, a, b in raises:
+            log.info(f"    ⬆️  [{pid}] {a} → {b}pt")
+
+
+def target_sales_point(post):
+    """この記事に設定する販売ポイント（自動調整後。未計算なら従来の計算式）"""
+    pid = (post or {}).get("id")
+    if pid in _TARGET_POINTS:
+        return _TARGET_POINTS[pid]
+    return calculate_sales_point((post or {}).get("sales_count") or 0)
+
+
 
 # ============================================================
 # PVログ記録
@@ -3129,8 +3260,7 @@ def compute_point_change(post, details):
     current_raw = payload.get(point_field, "")
     m = re.search(r"\d+", str(current_raw))
     current_point = int(m.group(0)) if m else None
-    sales_count = (post or {}).get("sales_count") or 0
-    new_point = calculate_sales_point(sales_count)
+    new_point = target_sales_point(post)
     changed = (current_point != new_point)
     return current_point, new_point, changed
 
@@ -3157,11 +3287,11 @@ def update_post(session, post, details, new_title, do_repost=False, all_post_inf
     payload["edit_title"] = new_title
 
     # 販売ポイントを販売回数に応じて更新
-    # （1000スタート、販売1回ごとに+100、上限2000）
+    # （販売2回ごとに+100・上限1500。売れない記事は prepare_dynamic_prices で値下げ済み）
     point_field = details.get("point_field")
     if point_field and point_field in payload:
         sales_count = post.get("sales_count") or 0
-        new_point = calculate_sales_point(sales_count)
+        new_point = target_sales_point(post)
         old_point_raw = payload.get(point_field)
         if str(old_point_raw) != str(new_point):
             log.info(f"    💰 販売ポイント: {old_point_raw} → {new_point} (販売{sales_count}回)")
@@ -3467,7 +3597,7 @@ def _organize_sets(post_infos, mode="today"):
             excluded["カテゴリ対象外"].append((pid, title, cat))
             continue
         sales_count = post.get("sales_count") or 0
-        unit_price  = calculate_sales_point(sales_count)
+        unit_price  = target_sales_point(post)
 
         is_target = bool(info.get(target_flag))
         has_future = bool(info.get("next_date"))
@@ -4939,6 +5069,8 @@ def run_update():
     # PV記録は記事情報収集後に実行（0時モードのみ）
 
     state = load_state()
+    prepare_dynamic_prices(posts, state)
+    save_state(state)
 
     # 各記事の情報を並列収集（HTTP/Playwrightが並列で走る）
     post_infos = _collect_post_infos_parallel(session, posts, state, start_from_tomorrow=False)
@@ -5207,6 +5339,8 @@ def run_title_only():
     posts = [p for p in all_posts if p.get("is_published", True)]
 
     state = load_state()
+    prepare_dynamic_prices(posts, state)
+    save_state(state)
 
     # 各記事の情報を並列収集（start_from_tomorrow=Trueで本日分は含めない）
     post_infos = _collect_post_infos_parallel(session, posts, state, start_from_tomorrow=True)
