@@ -279,7 +279,8 @@ def _bootstrap_last_sale_from_pv_log():
 def prepare_dynamic_prices(posts, state):
     """記事ごとの販売ポイントを決めて _TARGET_POINTS に入れる（state も更新する）。
 
-    - 値上げは従来どおり: 販売2回ごとに+100pt（上限1500）。ただし今の価格を起点に上げる
+    - 値上げは従来どおり: 販売2回ごとに+100pt（上限1500）
+    - 一度でも値下げした記事は、その後売れても値上げしない（値上げすると売れなくなるため）
     - 値下げ: 最後に売れてから（最後に値下げしてから）30日・70PVを超えて売れなければ-100pt
     - 一度も売れていない記事は対象外（従来どおり1000pt）
     """
@@ -315,9 +316,13 @@ def prepare_dynamic_prices(posts, state):
 
         price = int(rec.get("price") or formula)
         last_sales = int(rec.get("sales") or 0)
+        # 一度でも値下げした記事は、その後売れても値上げしない（計算式より安い＝値下げ済み）
+        if price < calculate_sales_point(last_sales):
+            rec["dropped"] = True
         if sales > last_sales:
             # 売れた: 2回ごとの値上げ分だけ今の価格から上げる
-            steps = sales // POINT_SALES_PER_STEP - last_sales // POINT_SALES_PER_STEP
+            steps = (0 if rec.get("dropped")
+                     else sales // POINT_SALES_PER_STEP - last_sales // POINT_SALES_PER_STEP)
             new_price = min(POINT_MAX, price + POINT_STEP * max(steps, 0))
             if new_price != price:
                 raises.append((pid, price, new_price))
@@ -334,7 +339,7 @@ def prepare_dynamic_prices(posts, state):
                 new_price = max(POINT_BASE, price - POINT_STEP)
                 drops.append((pid, price, new_price, days, pv_gain))
                 price = new_price
-                rec.update({"ref_date": today, "ref_pv": pv})
+                rec.update({"ref_date": today, "ref_pv": pv, "dropped": True})
         else:
             # 販売回数が減った（キャンセル等）: 記録だけ合わせる
             rec["sales"] = sales
