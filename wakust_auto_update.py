@@ -4977,7 +4977,60 @@ def _last_repost_key(info, state):
             or info["post"].get("posted_at") or "")
 
 
-def _select_repost_with_rotation(primary, secondary, tertiary, slots, state):
+ROTATION_STATE_KEY   = "_rotation"  # {記事ID: {"pvs": [...], "title_key": str, "pending": {...}}}
+ROTATION_MIN_TRIES   = 3     # ローテーション枠でこの回数再投稿して
+ROTATION_MIN_AVG_PV  = 1.0   # 翌日までのPVの平均がこれ未満なら書き直し候補（再投稿翌日のPVは中央値2・下位25%は0）
+
+
+def _rotation_title_key(title):
+    """出勤日【...】や #タグ を除いた、記事タイトルの中身（書き直したかどうかの判定用）"""
+    t = re.sub(r"【[^】]*】", "", title or "")
+    t = re.sub(r"\s#\S+", "", t)
+    return t.strip()
+
+
+def update_rotation_history(posts, state):
+    """前回の0時にローテーション枠で再投稿した記事の、翌日までのPVを記録する。
+    書き直し候補（3回再投稿しても平均1PV未満）をログに出す。0時モードでのみ呼ぶ。"""
+    hist = state.setdefault(ROTATION_STATE_KEY, {})
+    by_id = {p.get("id"): p for p in posts}
+    for pid, rec in list(hist.items()):
+        post = by_id.get(pid)
+        if post is None:
+            continue
+        key = _rotation_title_key(post.get("title"))
+        if rec.get("title_key") and rec["title_key"] != key:
+            # タイトルを書き直したら記録をリセットして、またローテーションに戻す
+            log.info(f"    ✏️ [{pid}] タイトル変更を検出 → ローテーションの記録をリセット")
+            hist[pid] = {"pvs": [], "title_key": key}
+            continue
+        pend = rec.pop("pending", None)
+        if pend:
+            try:
+                gain = int(post.get("pv_total") or 0) - int(pend.get("pv") or 0)
+            except (TypeError, ValueError):
+                gain = None
+            if gain is not None and gain >= 0:
+                rec.setdefault("pvs", []).append(gain)
+                rec["pvs"] = rec["pvs"][-10:]
+    weak = [(pid, r) for pid, r in hist.items() if _rotation_is_weak(r)]
+    if weak:
+        log.info(f"\n✏️ 書き直し候補（ローテーション枠で{ROTATION_MIN_TRIES}回以上再投稿しても"
+                 f"翌日PVが平均{ROTATION_MIN_AVG_PV:g}未満。タイトルを変えるまでローテーション対象外）: {len(weak)}件")
+        for pid, r in weak:
+            title = (by_id.get(pid) or {}).get("title", "")
+            log.info(f"    [{pid}] 直近PV {r['pvs'][-ROTATION_MIN_TRIES:]} {title[:50]}")
+
+
+def _rotation_is_weak(rec):
+    pvs = (rec or {}).get("pvs") or []
+    if len(pvs) < ROTATION_MIN_TRIES:
+        return False
+    recent = pvs[-ROTATION_MIN_TRIES:]
+    return sum(recent) / len(recent) < ROTATION_MIN_AVG_PV
+
+
+def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, record=False):
     """再投稿する記事を選ぶ。
 
     基本は 本日→明日→明後日以降（それぞれ販売数順）。枠が2つ以上あるときは、
@@ -4990,10 +5043,19 @@ def _select_repost_with_rotation(primary, secondary, tertiary, slots, state):
     selected = ordered[:max(0, slots - rot_n)]
     rotation = None
     if rot_n:
-        rest = [i for i in ordered if i not in selected]
+        hist = state.get(ROTATION_STATE_KEY, {})
+        rest = [i for i in ordered if i not in selected
+                and not _rotation_is_weak(hist.get(i["post"]["id"]))]
         if rest:
             rotation = min(rest, key=lambda i: _last_repost_key(i, state))
             selected.append(rotation)
+            if record:
+                # 翌日の0時に、この再投稿でPVがどれだけ増えたかを記録する
+                pid = rotation["post"]["id"]
+                rec = state.setdefault(ROTATION_STATE_KEY, {}).setdefault(pid, {"pvs": []})
+                rec["title_key"] = _rotation_title_key(rotation["post"].get("title"))
+                rec["pending"] = {"pv": int(rotation["post"].get("pv_total") or 0),
+                                  "at": jst_strftime("%Y-%m-%d")}
     # ローテーション候補がなかったときは通常の順で埋める
     for info in ordered:
         if len(selected) >= slots:
@@ -5106,6 +5168,7 @@ def run_update():
 
     state = load_state()
     prepare_dynamic_prices(posts, state)
+    update_rotation_history(posts, state)
     save_state(state)
 
     # 各記事の情報を並列収集（HTTP/Playwrightが並列で走る）
@@ -5156,7 +5219,7 @@ def run_update():
         primary_label, secondary_label, tertiary_label = "本日", "明日", "明後日以降"
 
         # 上限まで埋める（枠が2つ以上あれば1枠は「しばらく再投稿されていない記事」に回す）
-        selected, rotation = _select_repost_with_rotation(primary, secondary, tertiary, slots, state)
+        selected, rotation = _select_repost_with_rotation(primary, secondary, tertiary, slots, state, record=True)
 
         for info in selected:
             repost_ids.add(info["post"]["id"])
