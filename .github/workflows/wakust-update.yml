@@ -1,9 +1,6 @@
 name: Wakust Auto Update
 
 on:
-  schedule:
-    # 毎日16:30 JSTに実行（UTC 07:30 = JST 16:30）タイトル＋回遊リストのみ
-    - cron: '30 7 * * *'
   workflow_dispatch:
     inputs:
       calendar_only:
@@ -15,7 +12,9 @@ on:
         type: boolean
         default: false
   repository_dispatch:
-    types: [midnight-update]
+    # どちらもcron-job.orgから送る（GitHubのタイマーは数時間遅れるため使わない）
+    # midnight-update: 0時モード / title-update: 16:30モード（タイトル＋回遊リスト＋明日出勤セット）
+    types: [midnight-update, title-update]
 
 permissions:
   contents: write
@@ -30,6 +29,10 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          # 前の実行を待っている間に進んだコミットも取り込む
+          # （起動時点の古い状態で動くと、最後のpushが衝突してログや価格の記録が失われる）
+          ref: ${{ github.ref_name }}
 
       - name: Set up Python
         if: runner.os == 'Linux'
@@ -76,7 +79,7 @@ jobs:
           SITE_BASE_URL: ${{ vars.SITE_BASE_URL }}
           CODOC_LIMITED: ${{ vars.CODOC_LIMITED || '1' }}
           CALENDAR_ONLY: ${{ inputs.calendar_only == true && '1' || '0' }}
-          TITLE_ONLY: ${{ (github.event.schedule == '30 7 * * *' || inputs.title_only == true) && '1' || '0' }}
+          TITLE_ONLY: ${{ (github.event.action == 'title-update' || inputs.title_only == true) && '1' || '0' }}
           REPORT_EMAIL: ${{ secrets.REPORT_EMAIL }}
           SMTP_USER: ${{ secrets.SMTP_USER }}
           SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}

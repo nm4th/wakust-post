@@ -4999,7 +4999,7 @@ def update_rotation_history(posts, state):
         if post is None:
             continue
         key = _rotation_title_key(post.get("title"))
-        if rec.get("title_key") and rec["title_key"] != key:
+        if "title_key" in rec and rec["title_key"] != key:
             # タイトルを書き直したら記録をリセットして、またローテーションに戻す
             log.info(f"    ✏️ [{pid}] タイトル変更を検出 → ローテーションの記録をリセット")
             hist[pid] = {"pvs": [], "title_key": key}
@@ -5393,6 +5393,22 @@ def run_update():
 # ============================================================
 # タイトル＋回遊リストのみ更新（16:30モード）
 # ============================================================
+# 16:30モードを実行してよい時間帯（JST、分単位）。Macの停止などで開始が遅れ、
+# 日付をまたいで動くと、0時に付けた当日の「本日出勤」（タグ・セット・タイトル）を消してしまう。
+# 終了が0時を越えないよう、23:30以降も実行しない
+TITLE_ONLY_START_MIN = 16 * 60
+TITLE_ONLY_END_MIN   = 23 * 60 + 30
+
+
+def _title_only_allowed(now=None, event=None):
+    """16:30モードを今実行してよいか。手動実行（workflow_dispatch）は時間帯を問わず許可する"""
+    event = os.environ.get("GITHUB_EVENT_NAME", "") if event is None else event
+    if event not in ("schedule", "repository_dispatch"):
+        return True
+    now = now or datetime.now(JST)
+    return TITLE_ONLY_START_MIN <= now.hour * 60 + now.minute < TITLE_ONLY_END_MIN
+
+
 def run_title_only():
     """タイトルの出勤日と回遊リストのみ更新する（再投稿・PVなし）。
     16:30 JST に実行し、明日以降の出勤日でタイトルを更新する（本日分は含めない）。
@@ -5634,7 +5650,11 @@ if __name__ == "__main__":
         run_calendar_only()
     elif TITLE_ONLY:
         log.info(f"🚀 ワクスト自動更新スクリプト起動 [16:30タイトル更新モード]")
-        run_title_only()
+        if _title_only_allowed():
+            run_title_only()
+        else:
+            log.info(f"⏭️ 16:30モードの時間帯（16:00〜23:30）を過ぎているため、何もせず終了します"
+                     f"（現在 {jst_strftime('%H:%M')}。当日の本日出勤を消さないため）")
     else:
         log.info(f"🚀 ワクスト自動更新スクリプト起動 [0時統合モード]")
         run_update()
