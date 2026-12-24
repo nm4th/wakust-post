@@ -4967,6 +4967,42 @@ POST_INFO_STALL_LOG_SEC = 120     # この秒数どの記事も終わらなけ�
 POST_INFO_DEADLINE_SEC = 25 * 60  # 記事情報収集の上限。超えたら残りは諦めて先へ進む
 
 
+REPOST_ROTATION_SLOTS = 1   # カテゴリごとに「しばらく再投稿されていない記事」へ回す枠数
+
+
+def _last_repost_key(info, state):
+    """最後に再投稿された日時（なければ投稿日時）。古いほど小さい文字列になる"""
+    pid = info["post"]["id"]
+    return (state.get(pid, {}).get("reposted_at")
+            or info["post"].get("posted_at") or "")
+
+
+def _select_repost_with_rotation(primary, secondary, tertiary, slots, state):
+    """再投稿する記事を選ぶ。
+
+    基本は 本日→明日→明後日以降（それぞれ販売数順）。枠が2つ以上あるときは、
+    REPOST_ROTATION_SLOTS 枠を、出勤予定がある記事のうち最後の再投稿が一番古い記事に回す
+    （売れ筋ばかり再投稿されて、売れていない記事が表に出ないのを防ぐため）。
+    戻り値: (選んだ記事のリスト, ローテーション枠で選んだ記事 or None)
+    """
+    ordered = primary + secondary + tertiary
+    rot_n = REPOST_ROTATION_SLOTS if slots >= 2 else 0
+    selected = ordered[:max(0, slots - rot_n)]
+    rotation = None
+    if rot_n:
+        rest = [i for i in ordered if i not in selected]
+        if rest:
+            rotation = min(rest, key=lambda i: _last_repost_key(i, state))
+            selected.append(rotation)
+    # ローテーション候補がなかったときは通常の順で埋める
+    for info in ordered:
+        if len(selected) >= slots:
+            break
+        if info not in selected:
+            selected.append(info)
+    return selected, rotation
+
+
 def _collect_post_infos_parallel(session, posts, state, start_from_tomorrow=False, max_workers=POST_INFO_WORKERS):
     """記事情報収集を並列化して実行。順序は posts と同じに保って返す。
     途中で固まっても全体が止まらないよう、進捗ログと上限時間を設ける。"""
@@ -5119,26 +5155,14 @@ def run_update():
         tertiary.sort(key=lambda x: x["post"].get("sales_count") or 0, reverse=True)
         primary_label, secondary_label, tertiary_label = "本日", "明日", "明後日以降"
 
-        # 上限まで埋める
-        selected = []
-        for info in primary:
-            if len(selected) >= slots:
-                break
-            selected.append(info)
-
-        for info in secondary:
-            if len(selected) >= slots:
-                break
-            selected.append(info)
-
-        for info in tertiary:
-            if len(selected) >= slots:
-                break
-            selected.append(info)
+        # 上限まで埋める（枠が2つ以上あれば1枠は「しばらく再投稿されていない記事」に回す）
+        selected, rotation = _select_repost_with_rotation(primary, secondary, tertiary, slots, state)
 
         for info in selected:
             repost_ids.add(info["post"]["id"])
-            if info in primary:
+            if info is rotation:
+                label = "ローテーション枠: 最終再投稿 " + (_last_repost_key(info, state)[:10] or "なし")
+            elif info in primary:
                 label = primary_label
             elif info in secondary:
                 label = secondary_label
@@ -5380,23 +5404,13 @@ def run_title_only():
         tertiary = [i for i in eligible if not i["is_today"] and not i["is_tomorrow"]]
         tertiary.sort(key=lambda x: x["post"].get("sales_count") or 0, reverse=True)
 
-        selected = []
-        for info in primary:
-            if len(selected) >= slots:
-                break
-            selected.append(info)
-        for info in secondary:
-            if len(selected) >= slots:
-                break
-            selected.append(info)
-        for info in tertiary:
-            if len(selected) >= slots:
-                break
-            selected.append(info)
+        selected, rotation = _select_repost_with_rotation(primary, secondary, tertiary, slots, state)
 
         for info in selected:
             repost_ids.add(info["post"]["id"])
-            if info in primary:
+            if info is rotation:
+                label = "ローテーション枠: 最終再投稿 " + (_last_repost_key(info, state)[:10] or "なし")
+            elif info in primary:
                 label = "本日"
             elif info in secondary:
                 label = "明日"
