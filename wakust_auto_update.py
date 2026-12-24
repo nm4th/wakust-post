@@ -3280,6 +3280,10 @@ def _exit_if_all_updates_failed():
         sys.exit(1)
 
 
+# 1日の再投稿枠を使い切った後の再投稿は 409 / 429 で拒否される
+REPOST_REJECTED_STATUS = (409, 429)
+
+
 def update_post(session, post, details, new_title, do_repost=False, all_post_infos=None, image_url=None):
     _UPDATE_STATS["tried"] += 1
     payload = dict(details["payload"])
@@ -3375,11 +3379,17 @@ def update_post(session, post, details, new_title, do_repost=False, all_post_inf
     for attempt in range(3):
         try:
             res = _post_edit_form(session, payload)
+            if do_repost and res.status_code in REPOST_REJECTED_STATUS:
+                # 再投稿だけが拒否された場合も、タイトル・価格の変更は必ず反映する
+                log.warning(f"    ⚠️ 再投稿が拒否されました (HTTP {res.status_code}) → 再投稿なしで更新します")
+                do_repost = False
+                payload.pop(REPOST_FIELD, None)
+                res = _post_edit_form(session, payload)
             if res.status_code == 200:
                 action_str = "再投稿＋タイトル更新" if do_repost else "タイトル更新（編集のみ）"
                 log.info(f"    ✅ {action_str}: {new_title}")
                 _UPDATE_STATS["ok"] += 1
-                return True
+                return "reposted" if do_repost else "edited"
             log.error(f"    ❌ 更新失敗 (status: {res.status_code})")
             return False
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
@@ -4967,6 +4977,13 @@ POST_INFO_STALL_LOG_SEC = 120     # この秒数どの記事も終わらなけ�
 POST_INFO_DEADLINE_SEC = 25 * 60  # 記事情報収集の上限。超えたら残りは諦めて先へ進む
 
 
+def _reposted_today_count(infos, state):
+    """渡した記事（1カテゴリ分）のうち、今日すでに再投稿した件数"""
+    today = jst_strftime("%Y-%m-%d")
+    return sum(1 for i in infos
+               if str(state.get(i["post"]["id"], {}).get("reposted_at") or "").startswith(today))
+
+
 REPOST_ROTATION_SLOTS = 1   # カテゴリごとに「しばらく再投稿されていない記事」へ回す枠数
 
 
@@ -5203,6 +5220,8 @@ def run_update():
         # カテゴリの空き枠を計算（全記事で同じカテゴリの最初の1件から取得）
         cat_current = infos[0]["details"].get("category_current", 0)
         cat_max     = infos[0]["details"].get("category_max", 4)
+        # 編集画面の投稿数には今日の再投稿が反映されないことがあるため、記録からも数える
+        cat_current = max(cat_current, _reposted_today_count(infos, state))
         slots = max(0, cat_max - cat_current)
 
         if slots == 0:
@@ -5345,7 +5364,12 @@ def run_update():
         log.info(f"\n📝 [{post_id}] {info['post']['title']}")
         log.info(f"    → {new_title}")
 
-        if update_post(session, info["post"], info["details"], new_title, do_repost, post_infos, image_url=info.get("image_url")):
+        result = update_post(session, info["post"], info["details"], new_title, do_repost, post_infos, image_url=info.get("image_url"))
+        if do_repost and result != "reposted":
+            # 実際には再投稿されていないので、再投稿として記録しない
+            do_repost = False
+            state.get(ROTATION_STATE_KEY, {}).get(post_id, {}).pop("pending", None)
+        if result:
             state[post_id] = {
                 "dates":       info["next_date"],
                 "title":      new_title,
@@ -5469,6 +5493,8 @@ def run_title_only():
 
         cat_current = infos[0]["details"].get("category_current", 0)
         cat_max     = infos[0]["details"].get("category_max", 4)
+        # 編集画面の投稿数には今日の再投稿が反映されないことがあるため、記録からも数える
+        cat_current = max(cat_current, _reposted_today_count(infos, state))
         slots = max(0, cat_max - cat_current)
 
         if slots == 0:
@@ -5598,7 +5624,12 @@ def run_title_only():
         log.info(f"\n📝 [{post_id}] {info['post']['title']}")
         log.info(f"    → {new_title}")
 
-        if update_post(session, info["post"], info["details"], new_title, do_repost, post_infos, image_url=info.get("image_url")):
+        result = update_post(session, info["post"], info["details"], new_title, do_repost, post_infos, image_url=info.get("image_url"))
+        if do_repost and result != "reposted":
+            # 実際には再投稿されていないので、再投稿として記録しない
+            do_repost = False
+            state.get(ROTATION_STATE_KEY, {}).get(post_id, {}).pop("pending", None)
+        if result:
             state[post_id] = {
                 "dates":       info["next_date"],
                 "title":      new_title,
