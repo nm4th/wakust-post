@@ -4978,7 +4978,7 @@ def _last_repost_key(info, state):
 
 
 ROTATION_STATE_KEY   = "_rotation"  # {記事ID: {"pvs": [...], "title_key": str, "pending": {...}}}
-ROTATION_MIN_TRIES   = 3     # ローテーション枠でこの回数再投稿して
+ROTATION_MIN_TRIES   = 2     # ローテーション枠でこの回数再投稿して
 ROTATION_MIN_AVG_PV  = 1.0   # 翌日までのPVの平均がこれ未満なら書き直し候補（再投稿翌日のPVは中央値2・下位25%は0）
 
 
