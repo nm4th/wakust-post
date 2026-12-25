@@ -1588,6 +1588,20 @@ def _has_work_info(info):
     return False
 
 
+def _date_near(month, day, today):
+    """年の書かれていない「月/日」を、今日に一番近い年の日付にする（年末年始をまたいでも正しく扱う）。
+    例: 今日が12/28なら 1/3 → 翌年、今日が1/3なら 12/31 → 前年"""
+    found = []
+    for year in (today.year - 1, today.year, today.year + 1):
+        try:
+            found.append(datetime(year, month, day))
+        except ValueError:
+            continue
+    if not found:
+        raise ValueError(f"不正な日付: {month}/{day}")
+    return min(found, key=lambda d: abs(d - today))
+
+
 def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
     # スケジュール構造を正常にパースできたが休みを検出した場合True
     # これがTrueならタイトル復元のfallbackを使わず「本当に出勤なし」として扱う
@@ -1666,7 +1680,6 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
     today        = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
     # 本日以降の出勤日を取得（本日出勤の判定を含む）
     start_date   = today
-    current_year = today.year
     candidates   = []
 
     # 形式D: li 内に <time datetime="YYYY-MM-DD"> と class に hours を含む span（naginohana.com 等）
@@ -1718,7 +1731,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 if not _has_work_info(info):
                     continue
                 month, day = int(m.group(1)), int(m.group(2))
-                d = datetime(current_year, month, day)
+                d = _date_near(month, day, today)
                 if d >= start_date:
                     candidates.append((d, f"{month}/{day}"))
     if candidates and week_tables:
@@ -1748,7 +1761,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                         continue
                     if m:
                         month, day = int(m.group(1)), int(m.group(2))
-                        d = datetime(current_year, month, day)
+                        d = _date_near(month, day, today)
                         if d >= start_date:
                             candidates.append((d, f"{month}/{day}"))
 
@@ -1779,7 +1792,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                             if not _has_work_info(info):
                                 continue
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d >= start_date:
                                 candidates.append((d, f"{month}/{day}"))
                         if candidates:
@@ -1801,7 +1814,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                             if not m:
                                 continue
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d < start_date:
                                 continue
                             info = info_cells[i].get_text(" ", strip=True) if i < len(info_cells) else ""
@@ -1822,7 +1835,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
             soup.get_text("\n")
         ):
             month, day = int(m.group(1)), int(m.group(2))
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
 
@@ -1842,7 +1855,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                     continue
                 _matched_this_table = True
                 month, day = int(m.group(1)), int(m.group(2))
-                d = datetime(current_year, month, day)
+                d = _date_near(month, day, today)
                 if d < start_date:
                     continue
                 if "お休み" in info_text or "未定" in info_text:
@@ -1880,7 +1893,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 if not _has_work_info(info):
                     continue
                 month, day = int(m.group(1)), int(m.group(2))
-                d = datetime(current_year, month, day)
+                d = _date_near(month, day, today)
                 if d >= start_date:
                     candidates.append((d, f"{month}/{day}"))
             if candidates:
@@ -1910,7 +1923,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                     if m and ("休み" not in work_text and "未定" not in work_text):
                         if _has_work_info(work_text):
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d >= start_date:
                                 candidates.append((d, f"{month}/{day}"))
                     continue
@@ -1925,7 +1938,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                     if not m:
                         continue
                     month, day = int(m.group(1)), int(m.group(2))
-                    d = datetime(current_year, month, day)
+                    d = _date_near(month, day, today)
                     if d >= start_date:
                         candidates.append((d, f"{month}/{day}"))
             if candidates:
@@ -1948,7 +1961,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 if not m:
                     continue
                 month, day = int(m.group(1)), int(m.group(2))
-                d = datetime(current_year, month, day)
+                d = _date_near(month, day, today)
                 if d >= start_date:
                     candidates.append((d, f"{month}/{day}"))
             if candidates:
@@ -1973,7 +1986,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                     if not m:
                         continue
                     month, day = int(m.group(1)), int(m.group(2))
-                    d = datetime(current_year, month, day)
+                    d = _date_near(month, day, today)
                     if d >= start_date:
                         candidates.append((d, f"{month}/{day}"))
                 if candidates:
@@ -1997,7 +2010,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 if not m:
                     continue
                 month, day = int(m.group(1)), int(m.group(2))
-                d = datetime(current_year, month, day)
+                d = _date_near(month, day, today)
                 if d >= start_date:
                     candidates.append((d, f"{month}/{day}"))
             if candidates:
@@ -2028,7 +2041,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 month = current_month
                 if day < today.day - 7:
                     month = current_month + 1 if current_month < 12 else 1
-                d = datetime(current_year if month >= current_month else current_year + 1, month, day)
+                d = _date_near(month, day, today)
                 if d >= start_date:
                     candidates.append((d, f"{month}/{day}"))
             if candidates:
@@ -2055,11 +2068,37 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
             if not _has_work_info(time_text):
                 continue
             month, day = int(m.group(1)), int(m.group(2))
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
         if candidates:
             log.info(f"    📅 形式L(li>p×2 日本語日付+時刻)でマッチ")
+
+    # 形式M: li の中に「12月26日(土)<br>14:00～21:00」と直接書かれた週間スケジュール（aromacharm.net 等）
+    # お知らせ一覧などを誤って読まないよう、日付で始まる li が3つ以上並ぶ ul だけを対象にする
+    if not candidates:
+        for ul in soup.find_all(["ul", "ol"]):
+            days = []
+            for li in ul.find_all("li", recursive=False):
+                text = li.get_text(" ", strip=True)
+                m = re.match(r"(\d{1,2})月\s*(\d{1,2})日\s*[(（][月火水木金土日](?:[・･]?祝)?[)）]\s*(.*)", text, re.S)
+                if m:
+                    days.append((int(m.group(1)), int(m.group(2)), m.group(3)))
+            if len(days) < 3:
+                continue
+            for month, day, info in days:
+                if "休み" in info or "未定" in info or not _has_work_info(info):
+                    _saw_off[0] = True
+                    continue
+                try:
+                    d = _date_near(month, day, today)
+                except ValueError:
+                    continue
+                if d >= start_date:
+                    candidates.append((d, f"{month}/{day}"))
+            log.info(f"    📅 形式M(li直書き 日本語日付+時刻)で処理: candidates={len(candidates)}件, "
+                     f"saw_off={_saw_off[0]}")
+            break
 
     # 形式C: li内に p.days / p.schedule_days（日付）と p.time / p.schedule_time（時刻）
     # 出勤なしの日は時刻の要素自体が無い（cerene.net 等）
@@ -2081,7 +2120,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 _saw_off[0] = True
                 continue
             month, day = int(m.group(1)), int(m.group(2))
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
         if _matched:
@@ -2098,7 +2137,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 if not m:
                     continue
                 month, day = int(m.group(1)), int(m.group(2))
-                d = datetime(current_year, month, day)
+                d = _date_near(month, day, today)
                 if d < start_date:
                     continue
                 if i < len(sche_divs):
@@ -2114,7 +2153,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
     if not candidates:
         for m in re.finditer(r"(\d{1,2})/(\d{1,2})\([月火水木金土日]\)[^\n]{0,5}(\d{2}:\d{2})", soup.get_text("\n")):
             month, day = int(m.group(1)), int(m.group(2))
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
 
@@ -2127,7 +2166,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
             between = m.group(3)
             if "未定" in between and re.search(r"\d{2}:\d{2}", between) is None:
                 continue
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
 
@@ -2135,7 +2174,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
     if not candidates:
         for m in re.finditer(r"(\d{1,2})月(\d{1,2})日[^\n]*?(\d{2}:\d{2})", soup.get_text("\n")):
             month, day = int(m.group(1)), int(m.group(2))
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
 
@@ -2152,7 +2191,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
             if not line_rest:
                 continue
             month, day = int(m.group(1)), int(m.group(2))
-            d = datetime(current_year, month, day)
+            d = _date_near(month, day, today)
             if d >= start_date:
                 candidates.append((d, f"{month}/{day}"))
         if candidates:
@@ -2182,7 +2221,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                         if m and ("休み" not in work_text and "未定" not in work_text):
                             if _has_work_info(work_text):
                                 month, day = int(m.group(1)), int(m.group(2))
-                                d = datetime(current_year, month, day)
+                                d = _date_near(month, day, today)
                                 if d >= start_date:
                                     candidates.append((d, f"{month}/{day}"))
                         continue
@@ -2196,7 +2235,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                         m = re.search(r"(\d{1,2})/(\d{1,2})", dt_el.get_text())
                         if m:
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d >= start_date:
                                 candidates.append((d, f"{month}/{day}"))
             # M2: dt.sch-date / dd.sch-work がdl内に直接並ぶ形式
@@ -2215,7 +2254,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                         m = re.search(r"(\d{1,2})/(\d{1,2})", dt_el.get_text())
                         if m:
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d >= start_date:
                                 candidates.append((d, f"{month}/{day}"))
             # M3: sch-tbl 内の dl > dt + dd ペア
@@ -2236,7 +2275,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                             m = re.search(r"(\d{1,2})/(\d{1,2})", dt_el.get_text())
                             if m:
                                 month, day = int(m.group(1)), int(m.group(2))
-                                d = datetime(current_year, month, day)
+                                d = _date_near(month, day, today)
                                 if d >= start_date:
                                     candidates.append((d, f"{month}/{day}"))
             # M4: sch-date/sch-work が任意の要素に付与
@@ -2255,7 +2294,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                         m = re.search(r"(\d{1,2})/(\d{1,2})", date_el.get_text())
                         if m:
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d >= start_date:
                                 candidates.append((d, f"{month}/{day}"))
             # Format P (profile_list)
@@ -2281,7 +2320,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                         month = current_month
                         if day < today.day - 7:
                             month = current_month + 1 if current_month < 12 else 1
-                        d = datetime(current_year if month >= current_month else current_year + 1, month, day)
+                        d = _date_near(month, day, today)
                         if d >= start_date:
                             candidates.append((d, f"{month}/{day}"))
             # テーブル系 (W, A, B) — 同一行 th+td と、別行(headerTr/bodyTr)の両方に対応
@@ -2301,7 +2340,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                             if not _has_work_info(info):
                                 continue
                             month, day = int(m.group(1)), int(m.group(2))
-                            d = datetime(current_year, month, day)
+                            d = _date_near(month, day, today)
                             if d >= start_date:
                                 candidates.append((d, f"{month}/{day}"))
                     # 別行(headerTr=th, bodyTr=td)の場合: テーブル全体のth/tdをzip
@@ -2320,7 +2359,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                                 if not _has_work_info(info):
                                     continue
                                 month, day = int(m.group(1)), int(m.group(2))
-                                d = datetime(current_year, month, day)
+                                d = _date_near(month, day, today)
                                 if d >= start_date:
                                     candidates.append((d, f"{month}/{day}"))
                     if candidates:
@@ -2329,7 +2368,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
             if not candidates:
                 for m in re.finditer(r"(\d{1,2})/(\d{1,2})\([月火水木金土日]\)[^\n]{0,5}(\d{2}:\d{2})", soup.get_text("\n")):
                     month, day = int(m.group(1)), int(m.group(2))
-                    d = datetime(current_year, month, day)
+                    d = _date_near(month, day, today)
                     if d >= start_date:
                         candidates.append((d, f"{month}/{day}"))
             # パターン6: 時刻なし・出勤/◯のみ
@@ -2345,7 +2384,7 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                     if not line_rest:
                         continue
                     month, day = int(m.group(1)), int(m.group(2))
-                    d = datetime(current_year, month, day)
+                    d = _date_near(month, day, today)
                     if d >= start_date:
                         candidates.append((d, f"{month}/{day}"))
             if candidates:
@@ -2502,13 +2541,12 @@ def _fallback_dates_from_title_or_state(title, post_id, state):
     if title_dates:
         # 過去の日付を除外（今日以降のみ）
         today_dt = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-        current_year = today_dt.year
         future_dates = []
         for d in title_dates:
             try:
                 parts = d.split("/")
                 m, dy = int(parts[0]), int(parts[1])
-                dt = datetime(current_year, m, dy)
+                dt = _date_near(m, dy, today_dt)
                 if dt >= today_dt:
                     future_dates.append(d)
             except (ValueError, IndexError):
@@ -2524,14 +2562,13 @@ def _fallback_dates_from_title_or_state(title, post_id, state):
     if saved_dates:
         # 過去の日付を除外
         today_dt = datetime.now(JST).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
-        current_year = today_dt.year
         date_list = [d.strip() for d in saved_dates.split(",") if "/" in d]
         future_dates = []
         for d in date_list:
             try:
                 parts = d.split("/")
                 m, dy = int(parts[0]), int(parts[1])
-                dt = datetime(current_year, m, dy)
+                dt = _date_near(m, dy, today_dt)
                 if dt >= today_dt:
                     future_dates.append(d)
             except (ValueError, IndexError):
@@ -2612,7 +2649,7 @@ def build_related_html(all_post_infos, current_post_id, current_category=None, t
         try:
             first_date = info["next_date"].split(",")[0]
             m, d = first_date.split("/")
-            return datetime(today_dt.year, int(m), int(d))
+            return _date_near(int(m), int(d), today_dt)
         except Exception:
             return None
 
@@ -2873,7 +2910,6 @@ def build_calendar_html(all_post_infos, summary_post_id=None, start_from_tomorro
     """指定まとめ記事の対象カテゴリの記事を日付別にまとめた出勤カレンダーHTMLを生成する。
     start_from_tomorrow=True の場合（16:30モード）、明日以降の日付のみ表示。
     """
-    from datetime import datetime as _dt
 
     if summary_post_id is None:
         summary_post_id = list(SUMMARY_POSTS.keys())[0]
@@ -2912,14 +2948,13 @@ def build_calendar_html(all_post_infos, summary_post_id=None, start_from_tomorro
         cutoff_dt = today_dt + timedelta(days=1)
     else:
         cutoff_dt = today_dt
-    current_year = today_dt.year
 
     def _is_future_date(date_str):
         """カットオフ日以降の日付かどうかを判定"""
         try:
             parts = date_str.split("/")
             m, d = int(parts[0]), int(parts[1])
-            dt = _dt(current_year, m, d)
+            dt = _date_near(m, d, today_dt)
             return dt >= cutoff_dt
         except (ValueError, IndexError):
             return False
@@ -2941,21 +2976,18 @@ def build_calendar_html(all_post_infos, summary_post_id=None, start_from_tomorro
     if not date_map and not past_only_infos and not _no_date_candidates:
         return ""
 
-    # 日付をソート（月/日の数値順）
+    # 日付をソート（年をまたぐ場合も 12/31 → 1/1 の順）
     def _date_sort_key(d):
         parts = d.split("/")
-        return (int(parts[0]), int(parts[1]))
+        return _date_near(int(parts[0]), int(parts[1]), today_dt)
 
     sorted_dates = sorted(date_map.keys(), key=_date_sort_key)
 
     # 曜日取得用
-    now = datetime.now(JST)
-    year = now.year
-
     def _get_weekday(date_str):
         m, d = date_str.split("/")
         try:
-            dt = _dt(year, int(m), int(d))
+            dt = _date_near(int(m), int(d), today_dt)
             return ["月", "火", "水", "木", "金", "土", "日"][dt.weekday()]
         except ValueError:
             return ""
@@ -3113,7 +3145,7 @@ def build_calendar_html(all_post_infos, summary_post_id=None, start_from_tomorro
             inner += '</tr>'
         inner += '</tbody></table></div>\n'
 
-    now_str = f"{now.month}月{now.day}日更新"
+    now_str = f"{today_dt.month}月{today_dt.day}日更新"
     html = (
         f'{CALENDAR_BLOCK_START}\n'
         f'<div style="background:linear-gradient(135deg,#6c5ce7,#a29bfe);padding:14px 16px;'
@@ -4055,26 +4087,21 @@ def _site_article_url(cfg, post_id):
 def _shift_dates_iso(title):
     """タイトルの【8/20,21出勤】から実日付(YYYY-MM-DD)のリストを作る。
 
-    年はタイトルに入っていないので、JSTの今日を基準に推定する
-    （60日以上前の日付になる場合は翌年扱い）。
+    年はタイトルに入っていないので、今日に一番近い年とみなす。
     """
-    today = datetime.now(JST).date()
+    today = datetime.now(JST).replace(tzinfo=None)
     out = []
     for md in _extract_dates_from_title(title):
         try:
             month, day = (int(x) for x in md.split("/", 1))
         except (TypeError, ValueError):
             continue
-        for year in (today.year, today.year + 1):
-            try:
-                d = datetime(year, month, day).date()
-            except ValueError:
-                break  # 2/30 のような不正日付
-            if (today - d).days <= 60:
-                iso = d.isoformat()
-                if iso not in out:
-                    out.append(iso)
-                break
+        try:
+            iso = _date_near(month, day, today).date().isoformat()
+        except ValueError:
+            continue  # 2/30 のような不正日付
+        if iso not in out:
+            out.append(iso)
     return sorted(out)
 
 
