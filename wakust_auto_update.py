@@ -2131,26 +2131,51 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
             log.info(f"    📅 形式C(li>p.days/p.time)で処理: candidates={len(candidates)}件, "
                      f"saw_off={_saw_off[0]}")
 
-    # パターン3: div構造の日付+出勤情報（tennesu等）
+    # 形式N: 1日ごとの div.gx-sched-day に日付と時刻（休みは gx-sched-off）が入る形式（galaxy-tokyo.com 等）
     if not candidates:
-        date_divs = soup.find_all("div", class_=re.compile(r"date"))
-        sche_divs = soup.find_all("div", class_=re.compile(r"sche"))
-        if date_divs and sche_divs:
-            for i, date_div in enumerate(date_divs):
+        day_divs = soup.find_all("div", class_="gx-sched-day")
+        for day_div in day_divs:
+            date_el = day_div.find(class_="gx-sched-date")
+            m = re.search(r"(\d{1,2})/(\d{1,2})", date_el.get_text(" ", strip=True)) if date_el else None
+            if not m:
+                continue
+            time_el = day_div.find(class_="gx-sched-time")
+            if not time_el or not _has_work_info(time_el.get_text(" ", strip=True)):
+                _saw_off[0] = True
+                continue
+            d = _date_near(int(m.group(1)), int(m.group(2)), today)
+            if d >= start_date:
+                candidates.append((d, f"{d.month}/{d.day}"))
+        if day_divs:
+            log.info(f"    📅 形式N(gx-sched-day)で処理: candidates={len(candidates)}件, saw_off={_saw_off[0]}")
+
+    # パターン3: 日付の div と出勤情報の div が別々に並ぶ形式（tennesu・ms-kujaku等）
+    # 並び順で組み合わせるので、件数が一致するときだけ使う。以前は class に "sche" を含む外枠
+    # （table-schedule 等）まで数えてしまい、出勤日が1日ずれていた
+    if not candidates:
+        date_divs = soup.find_all("div", class_="date")
+        sche_divs = soup.find_all("div", class_="sche")
+        if not (date_divs and sche_divs):
+            date_divs = soup.find_all("div", class_=re.compile(r"date"))
+            sche_divs = [e for e in soup.find_all("div", class_=re.compile(r"sche"))
+                         if e not in date_divs
+                         and not e.find("div", class_=re.compile(r"date|sche"))]
+        date_divs = [e for e in date_divs if re.search(r"\d{1,2}/\d{1,2}", e.get_text())]
+        if date_divs and sche_divs and len(date_divs) != len(sche_divs):
+            log.info(f"    🔧 パターン3: 日付{len(date_divs)}件と出勤情報{len(sche_divs)}件が一致しないため使わない")
+        elif date_divs and sche_divs:
+            for date_div, sche_div in zip(date_divs, sche_divs):
                 m = re.search(r"(\d{1,2})/(\d{1,2})", date_div.get_text())
-                if not m:
+                info = sche_div.get_text(" ", strip=True)
+                if not re.search(r"\d{1,2}:\d{2}", info) and (
+                        "未定" in info or "休み" in info or not _has_work_info(info)):
+                    _saw_off[0] = True
                     continue
                 month, day = int(m.group(1)), int(m.group(2))
                 d = _date_near(month, day, today)
-                if d < start_date:
-                    continue
-                if i < len(sche_divs):
-                    info = sche_divs[i].get_text(" ", strip=True)
-                    if "未定" in info or "お休み" in info:
-                        continue
-                    if not _has_work_info(info):
-                        continue
-                candidates.append((d, f"{month}/{day}"))
+                if d >= start_date:
+                    candidates.append((d, f"{month}/{day}"))
+            log.info(f"    📅 パターン3(div date/sche)で処理: candidates={len(candidates)}件, saw_off={_saw_off[0]}")
 
     # パターン5: 「3/5(木)20:00」同一行形式（tokyo-menes・galaxy等）
     # get_text("\n")でDOM要素間に改行を入れることで、別要素の日付+時刻を誤結合しない
