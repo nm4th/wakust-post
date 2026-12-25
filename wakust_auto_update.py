@@ -1535,11 +1535,15 @@ def _fetch_with_playwright_unlocked(url):
                 # Cloudflareチャレンジの可能性: 数秒待って再チェック
                 log.info(f"    🔧 403応答 → Cloudflareチャレンジ待機中...")
                 _time.sleep(5)
-                # ページが遷移（チャレンジ通過）したか確認
+            # JSレンダリング完了（チャレンジ通過後の遷移）を待つ。
+            # X(Twitter)の埋め込みなどで通信が終わらないページもあるので、
+            # 時間切れでも表示済みの内容を使って続行する（offsuit.site 等）
+            try:
                 page.wait_for_load_state("networkidle", timeout=15000)
-            else:
-                # 通常ページ: JSレンダリング完了を待つ
-                page.wait_for_load_state("networkidle", timeout=15000)
+            except Exception as e:
+                if "Timeout" not in str(e):
+                    raise
+                log.info(f"    🔧 読み込み待ちが時間切れ → 表示済みの内容で続行")
             # スケジュール要素が表示されるまで追加で待機
             try:
                 page.wait_for_selector(".sch-date, .sch-work, .sch-tbl, .weekSchedule, .prof_table, table, dl", timeout=5000)
