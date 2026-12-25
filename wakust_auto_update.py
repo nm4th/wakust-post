@@ -3576,8 +3576,51 @@ def delete_sets_by_prefix(session, prefix):
     log.info(f"  📊 削除完了: {ok}/{len(targets)}件")
 
 
+# ワクスト側で販売できない状態の記事がセットに1つでも入っていると、このメッセージで全体が拒否される
+SET_UNSELLABLE_MSG     = "販売可能な記事"
+UNSELLABLE_STATE_KEY   = "_unsellable"   # wakust_state.json 内 {記事ID: 見つけた日}
+UNSELLABLE_RETRY_DAYS  = 14              # この日数がたったら、直っているかもう一度セットに入れて試す
+
+
+def _unsellable_ids(state):
+    """セットに入れられないと分かっている記事ID（一定期間で再確認する）"""
+    limit = (datetime.now(JST) - timedelta(days=UNSELLABLE_RETRY_DAYS)).strftime("%Y-%m-%d")
+    return {pid for pid, day in (state.get(UNSELLABLE_STATE_KEY) or {}).items() if day > limit}
+
+
+def _build_set(base_name, items):
+    """items [(pid, 単価)] から (セット名, 価格, [pid]) を作る"""
+    total = sum(p for _, p in items)
+    price = _calc_set_price(total, len(items))
+    return f"{base_name} {total}pt→{price}pt({total - price}pt引)", price, [pid for pid, _ in items]
+
+
+def _create_set_skipping_unsellable(session, name, pids, prices, state):
+    """販売できない記事が混ざって拒否されたセットを、その記事だけ外して作り直す。
+    1記事ずつ外して試し、作成できたときに外していた記事を原因として記録する。
+    戻り値: 作成できたセット (name, price, pids)、できなければ None"""
+    base_name = name.rsplit(" ", 1)[0]
+    log.info(f"    🔎 販売できない記事を探して、外して作り直します（{len(pids)}件）")
+    for bad in pids:
+        rest = [(pid, prices[pid]) for pid in pids if pid != bad]
+        if len(rest) < SET_MIN_POSTS:
+            break
+        time.sleep(SET_POST_INTERVAL)
+        new_set = _build_set(base_name, rest)
+        result = create_one_set(session, *new_set)
+        if result is True:
+            state.setdefault(UNSELLABLE_STATE_KEY, {})[bad] = jst_strftime("%Y-%m-%d")
+            log.warning(f"    🚫 [{bad}] はワクスト側で販売できない状態のため、セットから外しました"
+                        f"（編集画面で記事の状態を確認してください）")
+            return new_set
+        if result != "unsellable":
+            break
+    return None
+
+
 def create_one_set(session, name, price, post_ids):
-    """1件のセットを作成する（3回リトライ）"""
+    """1件のセットを作成する（3回リトライ）。
+    戻り値: True / False / "unsellable"（販売できない記事が含まれていて拒否された）"""
     headers = {
         "Referer": f"{SETPRICE_LIST_URL}&newitem",
         "Origin": BASE_URL,
@@ -3601,6 +3644,8 @@ def create_one_set(session, name, price, post_ids):
                                timeout=30, allow_redirects=False)
             if res.status_code not in (200, 302):
                 _log_set_failure("セット作成", res)
+                if SET_UNSELLABLE_MSG in res.text:
+                    return "unsellable"
             return res.status_code in (200, 302)
         except (requests.exceptions.ConnectionError, requests.exceptions.Timeout) as e:
             if attempt < 2:
@@ -3610,7 +3655,7 @@ def create_one_set(session, name, price, post_ids):
                 return False
 
 
-def _organize_sets(post_infos, mode="today"):
+def _organize_sets(post_infos, mode="today", skip_ids=()):
     """post_infosを分類して (name, price, [post_ids]) のリストを返す。
 
     mode="today"    : 本日出勤×地域 + 地域×プレイタグ の2種類（0時モード用）
@@ -3642,6 +3687,9 @@ def _organize_sets(post_infos, mode="today"):
 
         if pid in SUMMARY_POST_IDS:
             excluded["summary"].append((pid, title, cat))
+            continue
+        if pid in skip_ids:
+            excluded["ワクスト側で販売できない状態"].append((pid, title, cat))
             continue
         area = CATEGORY_TO_SET_AREA.get(cat)
         if not area:
@@ -3683,13 +3731,6 @@ def _organize_sets(post_infos, mode="today"):
             if len(items) > 10:
                 log.info(f"      ... 他 {len(items)-10}件")
 
-    def _build(base_name, items):
-        total = sum(p for _, p in items)
-        price = _calc_set_price(total, len(items))
-        diff = total - price
-        name = f"{base_name} {total}pt→{price}pt({diff}pt引)"
-        return name, price, [pid for pid, _ in items]
-
     def _split_if_large(items):
         """SET_SPLIT_THRESHOLD件以上なら半分に分割する。
         例: 8件→[4,4], 9件→[5,4], 10件→[5,5]"""
@@ -3703,11 +3744,11 @@ def _organize_sets(post_infos, mode="today"):
         """件数に応じてセットを分割して sets に追加する"""
         parts = _split_if_large(items)
         if len(parts) == 1:
-            sets.append(_build(base_name, parts[0]))
+            sets.append(_build_set(base_name, parts[0]))
         else:
             for i, part in enumerate(parts):
                 mark = SET_SPLIT_MARKS[i] if i < len(SET_SPLIT_MARKS) else f"({i+1})"
-                sets.append(_build(f"{base_name}{mark}", part))
+                sets.append(_build_set(f"{base_name}{mark}", part))
 
     sets = []
     dropped_small = []
@@ -4649,7 +4690,7 @@ def _run_site_publish_only():
     log.info(f"\n✅ 自社サイト掲載処理完了 ({jst_strftime('%Y-%m-%d %H:%M:%S')})")
 
 
-def run_organize_sets(session, post_infos, mode="today"):
+def run_organize_sets(session, post_infos, state, mode="today"):
     """セット販売の再構築 + プロフィールリンク更新
 
     mode="today"    : 全セット削除→本日出勤セット+タグ別セット作成（0時モード）
@@ -4670,7 +4711,9 @@ def run_organize_sets(session, post_infos, mode="today"):
     else:
         delete_all_sets(session)
 
-    sets = _organize_sets(post_infos, mode=mode)
+    sets = _organize_sets(post_infos, mode=mode, skip_ids=_unsellable_ids(state))
+    prices = {i["post"]["id"]: target_sales_point(i["post"]) for i in post_infos}
+    found_bad = set()  # この実行で見つかった、販売できない記事
     log.info(f"\n📝 作成予定セット: {len(sets)}件")
     for name, price, pids in sets:
         log.info(f"  - {name} ({price}pt, {len(pids)}件)")
@@ -4679,7 +4722,21 @@ def run_organize_sets(session, post_infos, mode="today"):
         log.info(f"\n🚀 セット作成開始")
         ok = 0
         for name, price, pids in sets:
-            if create_one_set(session, name, price, pids):
+            if found_bad & set(pids):
+                rest = [(pid, prices[pid]) for pid in pids if pid not in found_bad]
+                if len(rest) < SET_MIN_POSTS:
+                    log.info(f"  ⏭️  見送り: {name}（販売できない記事を除くと{SET_MIN_POSTS}件未満）")
+                    continue
+                name, price, pids = _build_set(name.rsplit(" ", 1)[0], rest)
+            result = create_one_set(session, name, price, pids)
+            if result == "unsellable":
+                fixed = _create_set_skipping_unsellable(session, name, pids, prices, state)
+                if fixed:
+                    found_bad |= set(pids) - set(fixed[2])
+                    save_state(state)
+                    name, price, pids = fixed
+                    result = True
+            if result is True:
                 log.info(f"  ✅ 作成: {name}  {price}pt  記事{len(pids)}件")
                 ok += 1
             else:
@@ -5091,7 +5148,9 @@ def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, rec
     （売れ筋ばかり再投稿されて、売れていない記事が表に出ないのを防ぐため）。
     戻り値: (選んだ記事のリスト, ローテーション枠で選んだ記事 or None)
     """
-    ordered = primary + secondary + tertiary
+    # 販売できない状態の記事は再投稿しても売れないので、枠を使わない
+    unsellable = _unsellable_ids(state)
+    ordered = [i for i in primary + secondary + tertiary if i["post"]["id"] not in unsellable]
     rot_n = REPOST_ROTATION_SLOTS if slots >= 2 else 0
     selected = ordered[:max(0, slots - rot_n)]
     rotation = None
@@ -5421,7 +5480,7 @@ def run_update():
 
     # 記事更新完了後にセット販売を再構築
     try:
-        run_organize_sets(session, post_infos)
+        run_organize_sets(session, post_infos, state)
     except Exception as e:
         log.error(f"❌ セット再構築でエラー: {e}", exc_info=True)
 
@@ -5682,7 +5741,7 @@ def run_title_only():
     # 明日出勤セットの再構築（本日出勤セットを削除→明日出勤セット作成）
     # タグ別セットは0時のを維持
     try:
-        run_organize_sets(session, post_infos, mode="tomorrow")
+        run_organize_sets(session, post_infos, state, mode="tomorrow")
     except Exception as e:
         log.error(f"❌ セット再構築でエラー: {e}", exc_info=True)
 
