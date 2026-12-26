@@ -2189,11 +2189,13 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
     # パターン4: 「03/05\n(木)\n武蔵小杉出勤 13:00」形式（tennesu等・日付と時刻が別行）
     if not candidates:
         text = soup.get_text("\n")
-        for m in re.finditer(r"(\d{1,2})/(\d{1,2})\s*\n\s*\([月火水木金土日]\)((?:\n[^\n]*){1,5}?)(\d{2}:\d{2})", text):
+        # 間の行に次の日付があれば、その日は時刻なし（休み）。次の日や営業時間の時刻を拾わないよう、そこで打ち切る
+        for m in re.finditer(r"(\d{1,2})/(\d{1,2})\s*\n\s*\([月火水木金土日]\)"
+                             r"((?:\n(?![^\n]*(?:\d{1,2}/\d{1,2}|営業|受付|電話))[^\n]*){1,15}?)(\d{2}:\d{2})", text):
             month, day = int(m.group(1)), int(m.group(2))
-            # 間の行が「未定」のみなら出勤なし
             between = m.group(3)
-            if "未定" in between and re.search(r"\d{2}:\d{2}", between) is None:
+            if re.search(r"未定|休み|^\s*[-－―‐ー]\s*$", between, re.M):
+                _saw_off[0] = True
                 continue
             d = _date_near(month, day, today)
             if d >= start_date:
@@ -2212,6 +2214,8 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
         text = soup.get_text("\n")
         for m in re.finditer(r"(\d{1,2})/(\d{1,2})\s*\([月火水木金土日]\)\s*([^\n]{0,30})", text):
             line_rest = m.group(3).strip()
+            if re.search(r"営業|受付|電話", line_rest):
+                continue  # 最終日が空欄のとき、その下の営業時間を出勤と誤読しない
             if "休み" in line_rest or "未定" in line_rest:
                 _saw_off[0] = True
                 continue
@@ -2405,6 +2409,8 @@ def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
                 text = soup.get_text("\n")
                 for m in re.finditer(r"(\d{1,2})/(\d{1,2})\s*\([月火水木金土日]\)\s*([^\n]{0,30})", text):
                     line_rest = m.group(3).strip()
+                    if re.search(r"営業|受付|電話", line_rest):
+                        continue  # 最終日が空欄のとき、その下の営業時間を出勤と誤読しない
                     if "休み" in line_rest or "未定" in line_rest:
                         _saw_off[0] = True
                         continue
