@@ -1592,18 +1592,25 @@ def _has_work_info(info):
     return False
 
 
+MAX_SCHEDULE_AHEAD_DAYS = 60  # お店の出勤表に載る「先の予定」の上限の目安
+
+
 def _date_near(month, day, today):
-    """年の書かれていない「月/日」を、今日に一番近い年の日付にする（年末年始をまたいでも正しく扱う）。
-    例: 今日が12/28なら 1/3 → 翌年、今日が1/3なら 12/31 → 前年"""
+    """年の書かれていない「月/日」に年を補う（年末年始をまたいでも正しく扱う）。
+    今日から60日先までなら今後の予定、それより先になる日付は過去の日付とみなす。
+    例: 今日が12/28なら 1/3 → 翌年、4/3 → 今年の4月（過去）。今日が1/3なら 12/31 → 前年"""
+    limit = today + timedelta(days=MAX_SCHEDULE_AHEAD_DAYS)
     found = []
     for year in (today.year - 1, today.year, today.year + 1):
         try:
-            found.append(datetime(year, month, day))
+            d = datetime(year, month, day)
         except ValueError:
             continue
+        if d <= limit:
+            found.append(d)
     if not found:
         raise ValueError(f"不正な日付: {month}/{day}")
-    return min(found, key=lambda d: abs(d - today))
+    return max(found)
 
 
 def fetch_next_date_from_schedule(schedule_url, start_from_tomorrow=False):
