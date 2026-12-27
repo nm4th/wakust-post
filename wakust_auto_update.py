@@ -5190,8 +5190,9 @@ def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, rec
     """再投稿する記事を選ぶ。
 
     基本は 本日→明日→明後日以降（それぞれ販売数順）。枠が2つ以上あるときは、
-    REPOST_ROTATION_SLOTS 枠を、出勤予定がある記事のうち最後の再投稿が一番古い記事に回す
+    REPOST_ROTATION_SLOTS 枠を、本日出勤の記事のうち最後の再投稿が一番古い記事に回す
     （売れ筋ばかり再投稿されて、売れていない記事が表に出ないのを防ぐため）。
+    本日出勤の候補がいなければローテーションは行わず、その枠も通常の順（売れ筋）で埋める。
     戻り値: (選んだ記事のリスト, ローテーション枠で選んだ記事 or None)
     """
     # 販売できない状態の記事は再投稿しても売れないので、枠を使わない
@@ -5203,6 +5204,7 @@ def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, rec
     if rot_n:
         hist = state.get(ROTATION_STATE_KEY, {})
         rest = [i for i in ordered if i not in selected
+                and i.get("is_today")
                 and not _rotation_is_weak(hist.get(i["post"]["id"]))]
         if rest:
             rotation = min(rest, key=lambda i: _last_repost_key(i, state))
