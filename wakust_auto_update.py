@@ -5101,11 +5101,19 @@ POST_INFO_STALL_LOG_SEC = 120     # この秒数どの記事も終わらなけ�
 POST_INFO_DEADLINE_SEC = 25 * 60  # 記事情報収集の上限。超えたら残りは諦めて先へ進む
 
 
-def _reposted_today_count(infos, state):
-    """渡した記事（1カテゴリ分）のうち、今日すでに再投稿した件数"""
+def _is_posted_today(info):
+    """今日すでに公開された新規投稿か（予約中でまだ公開時刻になっていないものは含めない）"""
+    posted_at = str(info["post"].get("posted_at") or "")
+    return posted_at[:10] == jst_strftime("%Y-%m-%d") and posted_at[:16] <= jst_strftime("%Y-%m-%d %H:%M")
+
+
+def _slots_used_today(infos, state):
+    """渡した記事（1カテゴリ分）で、今日すでに使った枠の数。
+    ワクストの1日の枠（1カテゴリ4件）は、再投稿だけでなく新規投稿でも1つ減る"""
     today = jst_strftime("%Y-%m-%d")
     return sum(1 for i in infos
-               if str(state.get(i["post"]["id"], {}).get("reposted_at") or "").startswith(today))
+               if _is_posted_today(i)
+               or str(state.get(i["post"]["id"], {}).get("reposted_at") or "").startswith(today))
 
 
 REPOST_ROTATION_SLOTS = 1   # カテゴリごとに「しばらく再投稿されていない記事」へ回す枠数
@@ -5338,6 +5346,7 @@ def run_update():
                     if not i["details"].get("at_limit", False)
                     and not i["details"].get("schedule_from_free", False)
                     and i["next_date"] is not None
+                    and not _is_posted_today(i)
                     and i["post"]["id"] not in SUMMARY_POST_IDS]
 
         if not eligible:
@@ -5346,8 +5355,8 @@ def run_update():
         # カテゴリの空き枠を計算（全記事で同じカテゴリの最初の1件から取得）
         cat_current = infos[0]["details"].get("category_current", 0)
         cat_max     = infos[0]["details"].get("category_max", 4)
-        # 編集画面の投稿数には今日の再投稿が反映されないことがあるため、記録からも数える
-        cat_current = max(cat_current, _reposted_today_count(infos, state))
+        # 編集画面の投稿数には今日の再投稿・新規投稿が反映されないことがあるため、こちらでも数える
+        cat_current = max(cat_current, _slots_used_today(infos, state))
         slots = max(0, cat_max - cat_current)
 
         if slots == 0:
@@ -5612,6 +5621,7 @@ def run_title_only():
                     if not i["details"].get("at_limit", False)
                     and not i["details"].get("schedule_from_free", False)
                     and i["next_date"] is not None
+                    and not _is_posted_today(i)
                     and i["post"]["id"] not in SUMMARY_POST_IDS]
 
         if not eligible:
@@ -5619,8 +5629,8 @@ def run_title_only():
 
         cat_current = infos[0]["details"].get("category_current", 0)
         cat_max     = infos[0]["details"].get("category_max", 4)
-        # 編集画面の投稿数には今日の再投稿が反映されないことがあるため、記録からも数える
-        cat_current = max(cat_current, _reposted_today_count(infos, state))
+        # 編集画面の投稿数には今日の再投稿・新規投稿が反映されないことがあるため、こちらでも数える
+        cat_current = max(cat_current, _slots_used_today(infos, state))
         slots = max(0, cat_max - cat_current)
 
         if slots == 0:
