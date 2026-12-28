@@ -549,6 +549,33 @@ def _buy_button(label, url, color):
             f'{escape(label)}</a>')
 
 
+def _mini_cta(article, label):
+    """本文の途中に置く、小さめのワクストへのボタン
+
+    末尾の購入ボタンだけだと、読み終える前に離れた人には有料の続きが
+    あることが伝わらない。大きなボタンを並べると広告だらけに見えるので控えめにする。
+    """
+    url = (article.get("source_url") or "").strip()
+    if not url:
+        return ""
+    return (f'<p style="margin:16px 0;text-align:center;">'
+            f'<a href="{escape(url)}" target="_blank" rel="noopener" '
+            f'style="display:inline-block;padding:8px 18px;border:1px solid #16a34a;'
+            f'border-radius:999px;color:#16a34a !important;text-decoration:none !important;'
+            f'font-size:14px;font-weight:bold;">{escape(label)} ▶</a></p>')
+
+
+_FLOW_HEADING_RE = re.compile(r"<h([1-6])\b[^>]*>(?:(?!</h\1>).)*?の流れ(?:(?!</h\1>).)*?</h\1>", re.S)
+
+
+def _insert_before_flow(free, block):
+    """「施術の流れ」の見出しの直前に差し込む。見出しが無い記事ではそのまま返す"""
+    m = _FLOW_HEADING_RE.search(free)
+    if not m or not block:
+        return free
+    return free[:m.start()] + block + free[m.start():]
+
+
 def build_cta(article, cfg):
     """記事末尾の購入導線
 
@@ -1032,6 +1059,10 @@ def build_related(article, articles, state):
         + cards + '</div>' + _hub_links(article, state))
 
 
+# 本文の組み立て方を変えたら上げる。投稿済みの記事も順番に作り直される
+BODY_LAYOUT_VERSION = "v2"
+
+
 def related_signature(article, articles, state):
     """関連記事の並びが変わったかを見るための指紋
 
@@ -1040,7 +1071,7 @@ def related_signature(article, articles, state):
     ids = [str(a.get("id")) for a, _ in related_articles(article, articles, state)]
     # 駅ナビも記事が増えるたびに駅が増える。こちらも貼り替えの対象にする
     nav = [st for st, _, _ in nav_stations(articles, state)]
-    return ",".join(ids) + "|" + ",".join(nav)
+    return BODY_LAYOUT_VERSION + "|" + ",".join(ids) + "|" + ",".join(nav)
 
 
 def ensure_hosted_image(client, article, state):
@@ -1079,7 +1110,7 @@ def ensure_hosted_image(client, article, state):
 
 
 def build_body(article, cfg, image=None, related="", nav=""):
-    """投稿本文を組み立てる（駅ナビ＋出勤日＋無料部分＋購入導線＋関連記事＋免責）
+    """投稿本文を組み立てる（出勤日＋小ボタン＋駅ナビ＋無料部分（途中に小ボタン）＋購入導線＋関連記事＋免責）
 
     related は build_related()、nav は build_station_nav() の出力。
     related を購入導線より前に置くとブログ内を回るだけで購入ページに
@@ -1091,7 +1122,9 @@ def build_body(article, cfg, image=None, related="", nav=""):
     thumb = (image or {}).get("url") or extract_thumbnail(article.get("free_html"))
     img = (f'<p><img src="{escape(thumb)}" alt="{escape(clean_title(article.get("title"))[:60])}" '
            f'style="max-width:100%;height:auto;" /></p>' if thumb else "")
-    parts = [img, build_lead(article), build_shift_block(article), nav, free,
+    free = _insert_before_flow(free, _mini_cta(article, "この子の詳細をワクストで見る"))
+    parts = [img, build_lead(article), build_shift_block(article),
+             _mini_cta(article, "お店とセラピスト名をワクストで見る"), nav, free,
              build_cta(article, cfg), related, build_ranking_banners(cfg),
              f'<p style="color:#888;font-size:12px;">{DISCLAIMER}</p>',
              build_affiliate(cfg, article)]
