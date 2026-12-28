@@ -5285,6 +5285,14 @@ def _rotation_is_weak(rec):
     return sum(recent) / len(recent) < ROTATION_MIN_AVG_PV
 
 
+def _reposted_yesterday(info, state):
+    """前日（または今日すでに）再投稿した記事か"""
+    last = str(state.get(info["post"]["id"], {}).get("reposted_at") or "")[:10]
+    yesterday = (datetime.strptime(jst_strftime("%Y-%m-%d"), "%Y-%m-%d")
+                 - timedelta(days=1)).strftime("%Y-%m-%d")
+    return last >= yesterday
+
+
 def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, record=False):
     """再投稿する記事を選ぶ。
 
@@ -5292,11 +5300,20 @@ def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, rec
     REPOST_ROTATION_SLOTS 枠を、本日出勤の記事のうち最後の再投稿が一番古い記事に回す
     （売れ筋ばかり再投稿されて、売れていない記事が表に出ないのを防ぐため）。
     本日出勤の候補がいなければローテーションは行わず、その枠も通常の順（売れ筋）で埋める。
+
+    前日に再投稿した記事は、同じ出勤区分の中で後回しにする。連日の再投稿は伸びが小さいため
+    （同じ記事で、2〜3日空けるとPV+0.5・8日以上空けると+1.5。2026-12時点の約3,300回の記録）。
     戻り値: (選んだ記事のリスト, ローテーション枠で選んだ記事 or None)
     """
     # 販売できない状態の記事は再投稿しても売れないので、枠を使わない
     unsellable = _unsellable_ids(state)
-    ordered = [i for i in primary + secondary + tertiary if i["post"]["id"] not in unsellable]
+    def _fresh_first(infos):
+        """前日に再投稿した記事を後ろに回す（同じグループ内の販売数順は保つ）"""
+        ok = [i for i in infos if i["post"]["id"] not in unsellable]
+        return ([i for i in ok if not _reposted_yesterday(i, state)]
+                + [i for i in ok if _reposted_yesterday(i, state)])
+
+    ordered = _fresh_first(primary) + _fresh_first(secondary) + _fresh_first(tertiary)
     rot_n = REPOST_ROTATION_SLOTS if slots >= 2 else 0
     selected = ordered[:max(0, slots - rot_n)]
     rotation = None
@@ -5304,6 +5321,7 @@ def _select_repost_with_rotation(primary, secondary, tertiary, slots, state, rec
         hist = state.get(ROTATION_STATE_KEY, {})
         rest = [i for i in ordered if i not in selected
                 and i.get("is_today")
+                and not _reposted_yesterday(i, state)
                 and not _rotation_is_weak(hist.get(i["post"]["id"]))]
         if rest:
             rotation = min(rest, key=lambda i: _last_repost_key(i, state))
