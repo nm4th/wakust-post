@@ -25,11 +25,13 @@ name: Wakust Livedoor Post
 # LIVEDOOR_DRAFT を true にすると下書き投稿に戻る。
 
 on:
-  schedule:
-    # 9:30 / 15:00 / 20:00 JST（JST = UTC+9）
-    - cron: '30 0 * * *'
-    - cron: '0 6 * * *'
-    - cron: '0 11 * * *'
+  # 2026-12-28: livedoor への転載・更新はすべて停止中（ほかの媒体でやるため）。
+  # 再開するときは、下の schedule のコメントを外す。
+  # schedule:
+  #   # 9:30 / 15:00 / 20:00 JST（JST = UTC+9）
+  #   - cron: '30 0 * * *'
+  #   - cron: '0 6 * * *'
+  #   - cron: '0 11 * * *'
   workflow_dispatch:
     inputs:
       limit:
