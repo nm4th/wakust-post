@@ -1439,6 +1439,47 @@ def run_publish(client, articles, cfg, state, limit, draft=False, upto=None):
     return ok, ng
 
 
+# livedoor に内容を拒否された（HTTP 400）記事を、次に試すまでの日数
+REFRESH_REJECT_DAYS = 7
+
+
+def _update_with_fallback(client, a, rec, articles, cfg, state, freq, draft):
+    """記事を更新する。内容を理由に拒否されたら（HTTP 400）、部品を1つずつ外して送り直す
+
+    livedoor は「Validation failed」としか返さず、どこが悪いのか分からない。
+    外したら通った部品をログに残して、原因を絞り込めるようにする。
+    """
+    image = (state.get("_livedoor_images") or {}).get(
+        extract_thumbnail(a.get("free_html")) or "")
+    related = build_related(a, articles, state)
+    nav = build_station_nav(articles, state, a.get("station") or "")
+    title, cats = build_title(a), build_categories(a, freq)
+    body = build_body(a, cfg, image, related, nav)
+    if not body:
+        return False
+    try:
+        client.update(rec["edit_url"], title, body, cats, draft)
+        return True
+    except LivedoorError as e:
+        if getattr(e, "status", None) != 400:
+            raise
+        first = e
+    aid = str(a.get("id"))
+    for label, args in (("関連記事", (image, "", nav)),
+                        ("駅の案内", (image, related, "")),
+                        ("画像", (None, related, nav)),
+                        ("関連記事・駅の案内・画像", (None, "", ""))):
+        try:
+            client.update(rec["edit_url"], title, build_body(a, cfg, *args), cats, draft)
+        except LivedoorError as e:
+            if getattr(e, "status", None) != 400:
+                raise
+            continue
+        print(f"⚠️  [{aid}] {first} → 「{label}」を外したら更新できました")
+        return True
+    raise first
+
+
 def run_refresh(client, articles, cfg, state, limit, draft=False):
     """投稿済み記事の出勤日ブロックを差し替える
 
@@ -1447,10 +1488,14 @@ def run_refresh(client, articles, cfg, state, limit, draft=False):
     posted = state.get("_livedoor") or {}
     freq = play_frequency(articles)
     by_id = {str(a.get("id")): a for a in articles}
+    retry_after = (datetime.now(JST) - timedelta(days=REFRESH_REJECT_DAYS)).strftime("%Y-%m-%d %H:%M:%S")
     todo = []
     for aid, rec in posted.items():
         a = by_id.get(aid)
         if not a or not rec.get("edit_url"):
+            continue
+        # 内容を拒否された記事は、しばらく間を空ける（毎回失敗して枠を使わないように）
+        if (rec.get("rejected_at") or "") > retry_after:
             continue
         # 出勤日が変わったとき、またはタイトルの作り方を変えたときに更新する
         urgent = (list(a.get("shift_dates") or []) != list(rec.get("shifts") or [])
@@ -1469,16 +1514,11 @@ def run_refresh(client, articles, cfg, state, limit, draft=False):
         return 0, 0
     todo.sort(key=lambda x: (x[0], x[1]))
     ok = ng = 0
+    rejected = []
     for _, _, aid, rec, a, sig in todo[:max(1, limit)]:
-        body = build_body(a, cfg, (state.get("_livedoor_images") or {}).get(
-            extract_thumbnail(a.get("free_html")) or ""),
-            build_related(a, articles, state),
-            build_station_nav(articles, state, a.get("station") or ""))
-        if not body:
-            continue
         try:
-            client.update(rec["edit_url"], build_title(a), body,
-                          build_categories(a, freq), draft)
+            if not _update_with_fallback(client, a, rec, articles, cfg, state, freq, draft):
+                continue
         except LivedoorError as e:
             if _is_gone(e):
                 # ブログ側で削除された記事。記録を消して、次回また転載する
@@ -1486,10 +1526,19 @@ def run_refresh(client, articles, cfg, state, limit, draft=False):
                 posted.pop(aid, None)
                 save_state(state)
                 continue
+            if getattr(e, "status", None) == 400:
+                # この記事だけの問題。ほかの更新や投稿は続くので、ジョブ全体は失敗にしない
+                rec["rejected_at"] = datetime.now(JST).strftime("%Y-%m-%d %H:%M:%S")
+                save_state(state)
+                rejected.append(aid)
+                print(f"::warning::livedoorが記事の内容を受け付けません [{aid}]: {e}"
+                      f"（{REFRESH_REJECT_DAYS}日後に再試行）")
+                continue
             print(f"❌ 更新失敗 [{aid}]: {e}")
             print(f"::error::livedoorの記事更新に失敗しました [{aid}]: {e}")
             ng += 1
             continue
+        rec.pop("rejected_at", None)
         rec["shifts"] = list(a.get("shift_dates") or [])
         rec["title"] = build_title(a)
         rec["rel_sig"] = sig
@@ -1497,6 +1546,13 @@ def run_refresh(client, articles, cfg, state, limit, draft=False):
         save_state(state)
         ok += 1
         print(f"🔄 更新 [{aid}] {' '.join(fmt_date(d) for d in upcoming_shifts(a)[:3])}")
+    if len(rejected) >= 2 and ok == 0:
+        # 1件も更新できないなら、記事ではなく仕組み側の問題なので失敗として知らせる
+        print(f"::error::livedoorの記事更新が全件拒否されました: {', '.join(rejected)}")
+        ng += len(rejected)
+        for aid in rejected:
+            (posted.get(aid) or {}).pop("rejected_at", None)  # 次回すぐ試す
+        save_state(state)
     return ok, ng
 
 
