@@ -5412,6 +5412,11 @@ def _collect_post_infos_parallel(session, posts, state, start_from_tomorrow=Fals
     return [r for r in results if r is not None]
 
 
+def _related_list_is_old(post_state):
+    """最後に更新したのが今日より前か（＝回遊リストの日付が古いか）"""
+    return str((post_state or {}).get("updated_at") or "")[:10] != jst_strftime("%Y-%m-%d")
+
+
 def run_update():
     log.info(f"\n{'='*55}")
     log.info(f"🔍 更新チェック開始 ({jst_strftime('%Y-%m-%d %H:%M:%S')})")
@@ -5531,7 +5536,9 @@ def run_update():
         title_changed = (new_title != info["post"]["title"])
         date_changed  = (post_state.get("dates") != info["next_date"])
         # 更新記事の顔ぶれが変わっていたら回遊リストも更新が必要
-        related_changed = post_state.get("all_ids") != all_ids_str
+        # 回遊リストは「本日◯/◯出勤」と日付入りなので、新しい記事がない日でも毎日作り直す
+        related_changed = (post_state.get("all_ids") != all_ids_str
+                           or _related_list_is_old(post_state))
         # 販売回数に応じて販売ポイントを値上げする必要があるか
         _cp, _np, price_changed = compute_point_change(info["post"], info["details"])
 
